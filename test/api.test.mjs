@@ -109,11 +109,14 @@ const makeHarness = (overrides = {}) => {
     openCalls: [],
     probeCalls: [],
     saveCalls: [],
+    termOpens: [],
+    terminals: [],
     openImpl: null,
     probeImpl: null,
     saveImpl: null,
     listImpl: null,
     setHiddenImpl: null,
+    termOpenImpl: null,
   }
   const makeSession = (entry) => {
     const record = { entry, closeCalls: 0, dead: [], proxyUrl: 'http://127.0.0.1:41234/' }
@@ -124,6 +127,35 @@ const makeHarness = (overrides = {}) => {
       onDead: cb => { record.dead.push(cb) },
     }
     state.sessions.push(record)
+    return record
+  }
+  const makeFakeTerminal = () => {
+    const record = {
+      writes: [], resizes: [], closeCalls: 0, attached: 0, exited: false, exitCode: null,
+      exitCallbacks: [], paused: 0, resumed: 0,
+    }
+    record.exit = code => {
+      record.exited = true
+      record.exitCode = code ?? null
+      for (const cb of [...record.exitCallbacks]) cb({ code: code ?? null })
+    }
+    record.terminal = {
+      alias: 'alpha',
+      get exited() { return record.exited },
+      write: data => { record.writes.push(String(data)) },
+      resize: (cols, rows) => { record.resizes.push([cols, rows]) },
+      pause: () => { record.paused += 1 },
+      resume: () => { record.resumed += 1 },
+      attach: sender => {
+        record.attached += 1
+        try { sender.sendBinary(Buffer.from('replay-bytes')) } catch { /* sender gone */ }
+        return () => { record.attached -= 1 }
+      },
+      onExit: cb => { record.exited ? cb({ code: record.exitCode }) : record.exitCallbacks.push(cb) },
+      close: async () => { record.closeCalls += 1 },
+      replay: () => ({ buffer: Buffer.alloc(0), trimmedBytes: 0 }),
+    }
+    state.terminals.push(record)
     return record
   }
   const deps = {
@@ -178,10 +210,16 @@ const makeHarness = (overrides = {}) => {
       options.stage('gateway')
       return makeSession(entry).session
     },
+    openTerminal: async (entry, options) => {
+      state.termOpens.push({ entry, options })
+      if (state.termOpenImpl !== null) return state.termOpenImpl(entry, options, makeFakeTerminal)
+      return makeFakeTerminal().terminal
+    },
+    streamOrigin: 'http://127.0.0.1:63900',
     ...overrides,
   }
   const app = createApp(deps)
-  return { app, state, makeSession }
+  return { app, state, makeSession, makeFakeTerminal }
 }
 
 test('plugin identity and exact route table, no sync routes', async () => {
@@ -196,8 +234,11 @@ test('plugin identity and exact route table, no sync routes', async () => {
     ['exact', API + '/hide'],
     ['exact', API + '/state'],
     ['exact', API + '/test'],
+    ['exact', API + '/term/open'],
+    ['exact', API + '/term/close'],
     ['prefix', API + '/fs'],
     ['prefix', API + '/local'],
+    ['prefix', API + '/vendor'],
   ]
   assert.deepEqual(app.routes.map(route => [route.kind, route.path]).sort(), expected.sort())
   for (const route of app.routes) {
@@ -834,4 +875,235 @@ test('hosts: settings save round-trip preserves the hidden list', async () => {
   assert.equal(saved.json.hosts.find(host => host.id === 'openssh:alpha').hidden, false)
   assert.ok(state.hidden.has('beta'))
   await app.closeAll()
+})
+// ------------------------------------------------------------------ terminal
+
+/** Fake raw socket for the upgrade route: captures writes, replays events. */
+const makeFakeSocket = () => {
+  const listeners = new Map()
+  const socket = {
+    written: [],
+    destroyed: false,
+    on(event, fn) { if (!listeners.has(event)) listeners.set(event, new Set()); listeners.get(event).add(fn); return this },
+    once(event, fn) { this.on(event, fn); return this },
+    write(chunk) { this.written.push(Buffer.from(chunk)); return true },
+    destroy() { this.destroyed = true },
+    emit(event, ...args) { for (const fn of [...(listeners.get(event) ?? [])]) fn(...args) },
+  }
+  return socket
+}
+
+/** Build one masked client frame (as a real browser sends). */
+const clientFrame = (opcode, payload) => {
+  const body = Buffer.from(payload)
+  const mask = Buffer.from([0x11, 0x22, 0x33, 0x44])
+  let header
+  if (body.length < 126) {
+    header = Buffer.alloc(2)
+    header[1] = 0x80 | body.length
+  } else {
+    header = Buffer.alloc(4)
+    header[1] = 0x80 | 126
+    header.writeUInt16BE(body.length, 2)
+  }
+  header[0] = 0x80 | opcode
+  const masked = Buffer.from(body)
+  for (let i = 0; i < masked.length; i++) masked[i] ^= mask[i & 3]
+  return Buffer.concat([header, mask, masked])
+}
+
+/** Parse the unmasked server frames out of the captured socket writes. */
+const parseServerFrames = (writes) => {
+  const frames = []
+  for (const chunk of writes) {
+    // Skip the 101 handshake response if present.
+    let start = 0
+    if (chunk.slice(0, 4).toString('utf8') === 'HTTP') {
+      const split = chunk.indexOf('\r\n\r\n')
+      if (split === -1) continue
+      start = split + 4
+    }
+    let offset = start
+    while (offset + 2 <= chunk.length) {
+      const opcode = chunk[offset] & 0x0f
+      const length = chunk[offset + 1] & 0x7f
+      let headerSize = 2
+      let payloadLength = length
+      if (length === 126) { payloadLength = chunk.readUInt16BE(offset + 2); headerSize = 4 }
+      else if (length === 127) { payloadLength = Number(chunk.readBigUInt64BE(offset + 2)); headerSize = 10 }
+      if (offset + headerSize + payloadLength > chunk.length) break
+      frames.push({ opcode, payload: chunk.subarray(offset + headerSize, offset + headerSize + payloadLength) })
+      offset += headerSize + payloadLength
+    }
+  }
+  return frames
+}
+
+const upgradeCall = (app, url, socket, head = Buffer.alloc(0)) => app.upgrades[0].handler(
+  { url, headers: { 'sec-websocket-key': 'dGhlIHNhbXBsZSBub25jZQ==' } },
+  socket,
+  head,
+)
+
+test('term routes: /term/open happy path returns termId + streamOrigin, no version gate', async () => {
+  const { app, state } = makeHarness()
+  const { status, json } = await call(app, 'POST', API + '/term/open', { id: 'openssh:alpha', cols: 120, rows: 30 })
+  assert.equal(status, 200)
+  assert.equal(json.ok, true)
+  assert.match(json.termId, /^term-1$/)
+  assert.equal(json.streamOrigin, 'http://127.0.0.1:63900')
+  assert.equal(json.cols, 120)
+  assert.equal(json.rows, 30)
+  assert.equal(state.termOpens.length, 1)
+  assert.equal(state.termOpens[0].entry.id, 'openssh:alpha')
+  assert.equal(state.termOpens[0].options.cols, 120)
+  // A terminal needs no remote DSH: even a mismatched version may open one.
+  const gated = makeHarness({ version: '0.2.2-rc.2' })
+  const ungated = await call(gated.app, 'POST', API + '/term/open', { id: 'openssh:alpha' })
+  assert.equal(ungated.status, 200)
+  assert.equal(ungated.json.ok, true)
+  assert.equal(ungated.json.cols, 80)
+  await app.closeAll()
+  await gated.app.closeAll()
+})
+
+test('term routes: /term/open validation — missing id 400, unknown host 404, open failure ok:false', async () => {
+  const { app, state } = makeHarness()
+  const missing = await call(app, 'POST', API + '/term/open', {})
+  assert.equal(missing.status, 400)
+  const unknown = await call(app, 'POST', API + '/term/open', { id: 'openssh:nope' })
+  assert.equal(unknown.status, 404)
+  assert.match(unknown.json.error, /openssh:nope/)
+  state.termOpenImpl = async () => { throw new Error('SSH 认证失败') }
+  const failed = await call(app, 'POST', API + '/term/open', { id: 'openssh:beta' })
+  assert.equal(failed.status, 200)
+  assert.equal(failed.json.ok, false)
+  assert.match(failed.json.error, /SSH 认证失败/)
+  await app.closeAll()
+})
+
+test('term routes: /term/close closes the terminal and is idempotent', async () => {
+  const { app, state } = makeHarness()
+  const opened = await call(app, 'POST', API + '/term/open', { id: 'openssh:alpha' })
+  const termId = opened.json.termId
+  const record = state.terminals.find(item => item.terminal === undefined ? false : true) ?? state.terminals[0]
+  const first = await call(app, 'POST', API + '/term/close', { termId })
+  assert.equal(first.status, 200)
+  assert.equal(first.json.ok, true)
+  assert.equal(state.terminals[0].closeCalls, 1)
+  const again = await call(app, 'POST', API + '/term/close', { termId })
+  assert.equal(again.status, 200)
+  assert.equal(again.json.ok, true)
+  assert.equal(state.terminals[0].closeCalls, 1)
+  const missing = await call(app, 'POST', API + '/term/close', {})
+  assert.equal(missing.status, 400)
+  await app.closeAll()
+})
+
+test('vendor route: serves the three vendored assets, 404s anything else', async () => {
+  const { app } = makeHarness()
+  for (const [name, type] of [['xterm.js', 'text/javascript'], ['addon-fit.js', 'text/javascript'], ['xterm.css', 'text/css']]) {
+    const { status, json, res } = await call(app, 'GET', API + '/vendor/' + name)
+    assert.equal(status, 200, name)
+    assert.equal(res.headers['content-type'], type + '; charset=utf-8')
+    assert.ok(res.body.length > 100, name + ' has content')
+    assert.equal(json, null)
+  }
+  const evil = await call(app, 'GET', API + '/vendor/evil.js')
+  assert.equal(evil.status, 404)
+  const traversal = await call(app, 'GET', API + '/vendor/..%2f..%2findex.js')
+  assert.equal(traversal.status, 404)
+  const post = await call(app, 'POST', API + '/vendor/xterm.js')
+  assert.equal(post.status, 405)
+  await app.closeAll()
+})
+
+test('term upgrade: unknown terminal answers a raw 404 and destroys the socket', async () => {
+  const { app } = makeHarness()
+  const socket = makeFakeSocket()
+  await upgradeCall(app, '/api/remote-dsh-openssh/term-ws?term=term-999', socket)
+  assert.ok(socket.destroyed)
+  assert.match(socket.written[0].toString('utf8'), /^HTTP\/1.1 404/)
+})
+
+test('term upgrade: handshake, replay, input routing, resize and exit frame', async () => {
+  const { app, state } = makeHarness()
+  const opened = await call(app, 'POST', API + '/term/open', { id: 'openssh:alpha' })
+  const termId = opened.json.termId
+  const terminal = state.terminals[0]
+  const socket = makeFakeSocket()
+  await upgradeCall(app, '/api/remote-dsh-openssh/term-ws?term=' + termId + '&cols=100&rows=40', socket)
+  // 101 handshake with the RFC 6455 accept token for the sample key.
+  assert.match(socket.written[0].toString('utf8'), /^HTTP\/1\.1 101 Switching Protocols/)
+  assert.match(socket.written[0].toString('utf8'), /Sec-WebSocket-Accept: s3pPLMBiTxaQ9kYGzzhZRbK\+xOo=/)
+  // The view's fitted size was applied once on connect.
+  assert.deepEqual(terminal.resizes, [[100, 40]])
+  // Replay arrives as a binary frame right after the handshake.
+  const frames = () => parseServerFrames(socket.written)
+  assert.ok(frames().some(frame => frame.opcode === 2 && frame.payload.toString('utf8') === 'replay-bytes'))
+  // A masked client text frame with input reaches the terminal.
+  socket.emit('data', clientFrame(1, JSON.stringify({ t: 'i', d: 'ls -la\n' })))
+  assert.deepEqual(terminal.writes, ['ls -la\n'])
+  // Resize control messages clamp through to the terminal.
+  socket.emit('data', clientFrame(1, JSON.stringify({ t: 'r', c: 200, r: 80 })))
+  assert.deepEqual(terminal.resizes[terminal.resizes.length - 1], [200, 80])
+  socket.emit('data', clientFrame(1, JSON.stringify({ t: 'r', c: 9999, r: 0 })))
+  assert.deepEqual(terminal.resizes[terminal.resizes.length - 1], [500, 1])
+  // Invalid JSON and binary inbound frames are ignored, not fatal.
+  socket.emit('data', clientFrame(1, 'not-json'))
+  socket.emit('data', clientFrame(2, Buffer.from('x')))
+  assert.equal(terminal.writes.length, 1)
+  // Terminal death: the exit text frame precedes the close frame.
+  terminal.exit(7)
+  const exitFrames = frames().filter(frame => frame.opcode === 1)
+  assert.ok(exitFrames.some(frame => frame.payload.toString('utf8') === '{"t":"e","code":7}'))
+  assert.ok(frames().some(frame => frame.opcode === 8))
+  // An exited terminal no longer accepts input.
+  socket.emit('data', clientFrame(1, JSON.stringify({ t: 'i', d: 'ignored' })))
+  assert.equal(terminal.writes.length, 1)
+})
+
+test('term upgrade: detaching the socket keeps the terminal running for reattach', async () => {
+  const { app, state } = makeHarness()
+  const opened = await call(app, 'POST', API + '/term/open', { id: 'openssh:alpha' })
+  const termId = opened.json.termId
+  const terminal = state.terminals[0]
+  // No cols/rows in the URL: the remote PTY must keep its current size
+  // (Number(null) would be 0 and clamp down to a 2x1 grid).
+  const first = makeFakeSocket()
+  await upgradeCall(app, '/api/remote-dsh-openssh/term-ws?term=' + termId, first)
+  assert.equal(terminal.attached, 1)
+  assert.deepEqual(terminal.resizes, [])
+  first.emit('close')
+  assert.equal(terminal.attached, 0)
+  assert.equal(terminal.closeCalls, 0)
+  // A second view reattaches the SAME terminal and gets the replay again.
+  const second = makeFakeSocket()
+  await upgradeCall(app, '/api/remote-dsh-openssh/term-ws?term=' + termId, second)
+  assert.equal(terminal.attached, 1)
+  assert.ok(parseServerFrames(second.written).some(frame => frame.opcode === 2 && frame.payload.toString('utf8') === 'replay-bytes'))
+  await app.closeAll()
+})
+
+test('term upgrade: quit message closes the terminal', async () => {
+  const { app, state } = makeHarness()
+  const opened = await call(app, 'POST', API + '/term/open', { id: 'openssh:alpha' })
+  const termId = opened.json.termId
+  const terminal = state.terminals[0]
+  const socket = makeFakeSocket()
+  await upgradeCall(app, '/api/remote-dsh-openssh/term-ws?term=' + termId, socket)
+  socket.emit('data', clientFrame(1, JSON.stringify({ t: 'q' })))
+  await waitFor(async () => terminal.closeCalls > 0, 'terminal close after quit')
+  assert.equal(terminal.closeCalls, 1)
+  await app.closeAll()
+})
+
+test('closeAll closes every live terminal', async () => {
+  const { app, state } = makeHarness()
+  await call(app, 'POST', API + '/term/open', { id: 'openssh:alpha' })
+  await call(app, 'POST', API + '/term/open', { id: 'openssh:beta' })
+  assert.equal(state.terminals.length, 2)
+  await app.closeAll()
+  assert.equal(state.terminals[0].closeCalls, 1)
+  assert.equal(state.terminals[1].closeCalls, 1)
 })
