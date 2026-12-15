@@ -39,7 +39,7 @@ Companion docs: `README.md` (user-facing, Chinese + English summary),
 | `client.js` | React panel: `frameStore` + `viewStates` + `lastActiveId`; `FrameHost` (shell.overlay); `TabBar`; `RemoteDshPage` (picker shell); `SessionView` (keyed per host); `TransferView`; settings editor. |
 | `hosts.js` | Settings store ONLY: `$DSH_HOME/remote-dsh-openssh.json` (schema v2, atomic tmp+rename, dir 0700 / file 0600). Top-level `hidden: [alias…]` list. Never touches `~/.ssh/*`. |
 | `openssh.js` | Read-only `~/.ssh/config` enumeration (Include-aware), `ssh -G` effective config, `ssh-keygen -F` known_hosts verification (fail-closed). `SshError` stable codes. |
-| `remote.js` | `openSession()` / `probeHost()`; attach-only lifecycle; side-install runtime; rc.3 spawn syntax; **uid-scoped** `pgrep` process scan; launch lock; 0600 logs; token validation via real 303+cookie; `stopRemoteWeb()` — the 重启-only SIGTERM path (see §4b). |
+| `remote.js` | `openSession()` / `probeHost()`; attach-only lifecycle; side-install runtime; rc.3+ spawn syntax; **uid-scoped** `pgrep` process scan; launch lock; 0600 logs; token validation via real 303+cookie; `stopRemoteWeb()` — the 重启-only SIGTERM path (see §4b). |
 | `gateway.js` | Per-session loopback HTTP+WS gateway; holds the remote auth cookie (solves SameSite=Strict for the `dsh-app://` shell); 401 self-heal; Esc bridge injection; **stable per-host preferred port** (`remote.gatewayPortFor(alias)`, 41000..41899, EADDRINUSE scans forward) so the iframe ORIGIN — and with it the remote web app's localStorage session selection (`dsh.sessions.current`) — survives reconnects and remote restarts. |
 | `sftp.js` / `localfs.js` | One fs protocol, two backends (remote SFTP over the same SSH conn; desktop fs) for the two-pane transfer view. |
 | `term.js` | `openTerminal(entry, {cols, rows})`: one dedicated ssh2 connection per terminal (via `connectClient` — same fail-closed host-key verification + agent/identity auth), `shell({term:'xterm-256color'})` PTY channel, bounded replay buffer (256 KB) so a detached view can reattach. See §2b. |
@@ -107,7 +107,7 @@ plugin's config. Hence the plugin owns the whole terminal path.
 
 **Transport.** `ctx.webServer.registerUpgrade({ path, handler(req, socket, head) })`
 (exact-path match; the handler owns the handshake — verified in dsh-host-webserver
-0.2.2-rc.3). The desktop shell's main window explicitly allows
+0.2.2-rc.5). The desktop shell's main window explicitly allows
 `ws://127.0.0.1:<webServer.port>/*` WebSocket connections (Electron
 `onBeforeSendHeaders` rewrites `origin: dsh-app://app` to the host origin and
 attaches the auth cookie), so a WS from the panel page to our upgrade route works.

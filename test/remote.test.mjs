@@ -7,6 +7,9 @@
  * The gateway, SFTP, sleep and token-validation transport are all injected.
  */
 import { EventEmitter } from 'node:events'
+import { PassThrough } from 'node:stream'
+import net from 'node:net'
+import http from 'node:http'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { ManualActionRequired, openSession, probeHost, run, probeWebPort, webServers, portInUse, gatewayPortFor } from '../lib/remote.js'
@@ -37,12 +40,17 @@ function assertReadOnly(commands) {
  * Fake ssh2 client. `script` is an ordered list of [regex, reply] where reply is
  * { code, stdout, stderr } or a function(command) returning one. First match
  * wins; unmatched commands resolve empty/success.
+ *
+ * `forwardOut` overrides the tunnel transport: default fails every channel, a
+ * test can hand back a real loopback stream or reproduce ssh2's synchronous
+ * "Not connected" throw.
  */
-function fakeClient(script) {
+function fakeClient(script, { forwardOut } = {}) {
   const client = new EventEmitter()
   const commands = []
   client.commands = commands
   client.ended = 0
+  client.forwardCalls = 0
   client.exec = (command, cb) => {
     commands.push(command)
     let reply = { code: 0, stdout: '', stderr: '' }
@@ -62,7 +70,11 @@ function fakeClient(script) {
     })
   }
   client.end = () => { client.ended++ }
-  client.forwardOut = (srcHost, srcPort, dstHost, dstPort, cb) => cb(new Error('fake: no forward'))
+  client.forwardOut = (srcHost, srcPort, dstHost, dstPort, cb) => {
+    client.forwardCalls++
+    if (typeof forwardOut === 'function') return forwardOut(srcHost, srcPort, dstHost, dstPort, cb)
+    cb(new Error('fake: no forward'))
+  }
   return client
 }
 
@@ -120,6 +132,80 @@ const row = (pid, started, args) => pid + '|' + started + '|' + args
 const OUR_LOG = 'web-18080-20261122T000000000Z-abc123.log'
 const OUR_LOG_PATH = BASE + '/logs/' + OUR_LOG
 const LIVE_ARGS = 'node /home/u/.local/share/dsh-remote-panel-openssh/runtime/0.3.0/node_modules/@deepseek-ai/dsh/lib/bin.js --profile web web --host 127.0.0.1 --port 18080 --no-open'
+
+/** Attach-path script: a live web with one readable token in our log. */
+const attachScript = (token = 'tok') => [
+  probeReply('200'),
+  pgrepReply(row(1234, 1700000000, LIVE_ARGS) + '\n'),
+  portReply('1'),
+  lsReply([OUR_LOG]),
+  grepReply(path => path === OUR_LOG_PATH ? [token] : []),
+]
+
+/** Bridge the tunnel to a real loopback TCP target (the fake "SSH" transport). */
+function loopbackForwardOut(targetPort) {
+  return (srcHost, srcPort, dstHost, dstPort, cb) => {
+    const stream = net.connect(targetPort, '127.0.0.1')
+    const onConnect = () => { stream.removeListener('error', onError); cb(null, stream) }
+    const onError = error => { stream.removeListener('connect', onConnect); cb(error) }
+    stream.once('connect', onConnect)
+    stream.once('error', onError)
+  }
+}
+
+/** Connect a real socket to the tunnel port; resolves once connected. */
+function connectTunnel(port) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1')
+    const onConnect = () => {
+      socket.removeListener('error', onError)
+      socket.on('error', () => { /* asserted through 'close' */ })
+      resolve(socket)
+    }
+    const onError = error => { socket.removeListener('connect', onConnect); reject(error) }
+    socket.once('connect', onConnect)
+    socket.once('error', onError)
+  })
+}
+
+/** Resolve once the socket is closed, however it got there. */
+function closed(socket) {
+  return new Promise(resolve => {
+    if (socket.destroyed) { resolve(); return }
+    socket.once('close', () => resolve())
+  })
+}
+
+/** Resolve the next chunk the socket delivers, as text. */
+function nextChunk(socket) {
+  return new Promise(resolve => {
+    const onData = chunk => { socket.removeListener('data', onData); resolve(String(chunk)) }
+    socket.on('data', onData)
+  })
+}
+
+/** Try a loopback connect: 'connected', or the code that refused it. */
+function connectOutcome(port) {
+  return new Promise(resolve => {
+    const socket = net.connect(port, '127.0.0.1')
+    socket.once('error', error => resolve(error.code))
+    socket.once('connect', () => { socket.destroy(); resolve('connected') })
+  })
+}
+
+/** Poll until check() is true (loopback accept callbacks land a tick later). */
+async function waitFor(check, label) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    if (check()) return
+    await new Promise(resolve => setTimeout(resolve, 5))
+  }
+  assert.fail('timed out waiting for ' + label)
+}
+
+/** Listen on an ephemeral loopback port and return it. */
+function listen(server) {
+  return new Promise(resolve => server.listen(0, '127.0.0.1', () => resolve(server.address().port)))
+}
 
 // ---------------------------------------------------------------------------
 test('run collects stdout, stderr and exit code', async () => {
@@ -545,7 +631,7 @@ test('node discovery: probes newest-looking candidates first and picks the highe
     onNodeBinResolved: async dir => { resolved.push(dir) },
   })
   const commands = client.commands
-  // v23 is outside the supported range (^22.19 || >=24) and must never win,
+  // v23 is outside the supported range (>=24.9) and must never win,
   // even though it sorts above v22 in the listing.
   const npm = commands.find(c => /npm i --prefix/.test(c))
   assert.ok(npm.startsWith('env PATH="' + V24 + ':$PATH"'), 'did not pick the highest supported: ' + npm)
@@ -586,6 +672,59 @@ test('node discovery: missing default node with empty managers -> missing-node e
     return true
   })
   assertNoKill(client.commands)
+})
+
+test('node gate: v24.8 is rejected with the >=24.9 requirement, v24.9 (rc.5 runtime floor) passes', async () => {
+  // Reject: the default PATH node is 24.8.0 — inside the old ^22.19 || >=24
+  // gate but below the side-installed rc.5 runtime's engines floor. Discovery
+  // finds nothing usable, so the connect must fail closed before any install.
+  const rejectClient = fakeClient([
+    nodeReply('v24.8.0'),
+    [/-maxdepth/, { code: 0, stdout: '/home/u\n', stderr: '' }],
+    probeReply('000'), pgrepReply(), portReply('0'),
+  ])
+  const { deps: rejectDeps } = makeDeps(rejectClient)
+  await assert.rejects(openSession(ENTRY, { version: '0.3.0', deps: rejectDeps }), error => {
+    assert.match(error.message, /版本不满足要求/)
+    assert.match(error.message, />=24\.9/)
+    return true
+  })
+  assert.ok(!rejectClient.commands.some(c => /nohup|npm i/.test(c)), 'spawned or installed despite unsupported node')
+  assertNoKill(rejectClient.commands)
+
+  // Pass: v24.9.0 is exactly the runtime's floor; install-and-start proceeds.
+  let spawned = false
+  let sideCalls = 0
+  let spawnedLogPath = ''
+  const passClient = fakeClient([
+    nodeReply('v24.9.0'),
+    [/^curl /, () => ({ code: 0, stdout: spawned ? '200' : '000', stderr: '' })],
+    pgrepReply(),
+    portReply('0'),
+    [/node_modules\/\.bin\/dsh" --version/, () => { sideCalls++; return { code: 0, stdout: sideCalls === 1 ? '' : '0.3.0\n', stderr: '' } }],
+    npmPathReply(),
+    installMkdirReply(),
+    npmReply(),
+    lockReply(0),
+    testEReply(1),
+    [/nohup env/, command => {
+      spawned = true
+      const match = /> "([^"]+)" 2>&1/.exec(command)
+      spawnedLogPath = match === null ? '' : match[1]
+      return { code: 0, stdout: '4242\n', stderr: '' }
+    }],
+    pidMarkerReply(),
+    rmReply(),
+    [/^ls -1t/, () => ({ code: 0, stdout: spawnedLogPath === '' ? '' : spawnedLogPath.split('/').pop() + '\n', stderr: '' })],
+    grepReply(path => path === spawnedLogPath ? ['floortok'] : []),
+    tailReply(),
+  ])
+  const { deps: passDeps, state } = makeDeps(passClient, { verdicts: { floortok: COOKIE } })
+  const session = await openSession(ENTRY, { version: '0.3.0', deps: passDeps })
+  assert.ok(passClient.commands.some(c => /npm i --prefix/.test(c)), 'install not issued for v24.9.0')
+  assert.ok(state.gatewayOptions.length >= 1, 'no gateway created for v24.9.0')
+  assertNoKill(passClient.commands)
+  await session.close()
 })
 
 test('node discovery: a failing onNodeBinResolved callback never breaks the connect', async () => {
@@ -877,6 +1016,194 @@ test('client error after ready -> onDead fires once, close is idempotent, no thr
   assert.equal(state.fsClosed, 1)
   assert.ok(client.ended >= 1)
   assertNoKill(client.commands)
+})
+
+// ---------------------------------------------------------------------------
+// Tunnel + startup failure containment: real loopback sockets on the local end,
+// fake SSH. Uncaught stream errors and unhandled throws fail the run on their
+// own, which is exactly what these regressions guard against.
+
+test('tunnel: a synchronous forwardOut throw (SSH gone) is contained and the tunnel keeps serving', async () => {
+  const echoSockets = []
+  const echo = net.createServer(socket => { echoSockets.push(socket); socket.pipe(socket) })
+  const echoPort = await listen(echo)
+  const client = fakeClient(attachScript(), { forwardOut: () => { throw new Error('Not connected') } })
+  const { deps, state } = makeDeps(client, { verdicts: { tok: COOKIE } })
+  const session = await openSession(ENTRY, { version: '0.3.0', deps })
+  try {
+    const tunnelPort = state.gatewayOptions[0].connectPort
+    const dead = await connectTunnel(tunnelPort)
+    await closed(dead)
+    assert.equal(client.forwardCalls, 1, 'one forwardOut attempt for the one socket')
+
+    // Per-connection containment: the listener still bridges a later socket.
+    client.forwardOut = loopbackForwardOut(echoPort)
+    const bridged = await connectTunnel(tunnelPort)
+    const echoed = nextChunk(bridged)
+    bridged.write('ping')
+    assert.equal(await echoed, 'ping')
+    bridged.destroy()
+  } finally {
+    await session.close()
+    for (const socket of echoSockets) socket.destroy()
+    echo.close()
+  }
+})
+
+test('tunnel: a reset while the SSH channel opens is contained and the late channel dropped', async () => {
+  const pending = []
+  const client = fakeClient(attachScript(), { forwardOut: (srcHost, srcPort, dstHost, dstPort, cb) => { pending.push(cb) } })
+  const { deps, state } = makeDeps(client, { verdicts: { tok: COOKIE } })
+  const session = await openSession(ENTRY, { version: '0.3.0', deps })
+  try {
+    const socket = await connectTunnel(state.gatewayOptions[0].connectPort)
+    await waitFor(() => pending.length === 1, 'the pending forwardOut')
+    socket.resetAndDestroy() // ECONNRESET lands with no channel yet
+    await closed(socket)
+    await new Promise(resolve => setTimeout(resolve, 20))
+    const late = new PassThrough()
+    pending[0](null, late)
+    assert.equal(late.destroyed, true, 'a late channel must not be piped into a dead socket')
+  } finally {
+    await session.close()
+  }
+})
+
+test('tunnel: an SSH channel error tears down only its socket', async () => {
+  const channels = []
+  const client = fakeClient(attachScript(), {
+    forwardOut: (srcHost, srcPort, dstHost, dstPort, cb) => {
+      const channel = new PassThrough()
+      channels.push(channel)
+      cb(null, channel)
+    },
+  })
+  const { deps, state } = makeDeps(client, { verdicts: { tok: COOKIE } })
+  const session = await openSession(ENTRY, { version: '0.3.0', deps })
+  try {
+    const socket = await connectTunnel(state.gatewayOptions[0].connectPort)
+    await waitFor(() => channels.length === 1, 'the bridged channel')
+    channels[0].destroy(new Error('ssh channel reset'))
+    await closed(socket)
+  } finally {
+    await session.close()
+  }
+})
+
+test('close: the tunnel stops accepting before the awaited gateway close', async () => {
+  let tunnelPort = 0
+  let releaseGateway
+  const client = fakeClient(attachScript(), { forwardOut: () => { throw new Error('Not connected') } })
+  const { deps } = makeDeps(client, { verdicts: { tok: COOKIE } })
+  deps.createGateway = async options => {
+    tunnelPort = options.connectPort
+    return { port: 41000, close: () => new Promise(resolve => { releaseGateway = resolve }) }
+  }
+  const session = await openSession(ENTRY, { version: '0.3.0', deps })
+  const closing = session.close()
+  // close() runs synchronously up to its first await: the port is shut by then,
+  // so no socket can reach a forwardOut that would throw on the dead SSH link.
+  assert.equal(await connectOutcome(tunnelPort), 'ECONNREFUSED')
+  assert.equal(client.forwardCalls, 0, 'forwardOut must not be reached during cleanup')
+  releaseGateway()
+  await closing
+  assert.equal(client.ended, 1)
+})
+
+test('a startup error keeps its own message when cleanup ends the client and emits close', async () => {
+  const client = fakeClient(attachScript())
+  client.end = () => { client.ended++; client.emit('close') } // cleanup itself causes the death
+  const { deps } = makeDeps(client, { verdicts: { tok: COOKIE } })
+  deps.createGateway = async () => { throw new Error('gateway boom') }
+  await assert.rejects(openSession(ENTRY, { version: '0.3.0', deps }), /gateway boom/)
+  assert.equal(client.ended, 1)
+})
+
+test('SSH dies while the gateway is starting -> openSession rejects, closing the late gateway', async () => {
+  let enteredStartup
+  const startup = new Promise(resolve => { enteredStartup = resolve })
+  let releaseStartup
+  const gate = new Promise(resolve => { releaseStartup = resolve })
+  let tunnelPort = 0
+  let gatewayClosed = 0
+  const client = fakeClient(attachScript(), { forwardOut: () => { throw new Error('Not connected') } })
+  const { deps } = makeDeps(client, { verdicts: { tok: COOKIE } })
+  deps.createGateway = async options => {
+    tunnelPort = options.connectPort
+    enteredStartup()
+    await gate
+    return { port: 41000, close: async () => { gatewayClosed++ } }
+  }
+  const opening = openSession(ENTRY, { version: '0.3.0', deps })
+  await startup
+  client.emit('close') // SSH dies with gateway startup still pending
+  releaseStartup()
+  await assert.rejects(opening, /SSH 连接已断开/)
+  assert.equal(gatewayClosed, 1, 'the gateway created after death must be closed, not leaked')
+  assert.equal(await connectOutcome(tunnelPort), 'ECONNREFUSED')
+  assert.ok(client.ended >= 1)
+})
+
+test('close: a channel that opens after the tunnel closed is dropped, not piped', async () => {
+  const pending = []
+  const client = fakeClient(attachScript(), { forwardOut: (srcHost, srcPort, dstHost, dstPort, cb) => { pending.push(cb) } })
+  const { deps, state } = makeDeps(client, { verdicts: { tok: COOKIE } })
+  const session = await openSession(ENTRY, { version: '0.3.0', deps })
+  const socket = await connectTunnel(state.gatewayOptions[0].connectPort)
+  await waitFor(() => pending.length === 1, 'the pending forwardOut')
+  const closing = session.close()
+  const late = new PassThrough()
+  pending[0](null, late) // opens while close() is still in flight
+  assert.equal(late.destroyed, true, 'a late channel must not be piped into a closed tunnel')
+  await closing
+  await closed(socket)
+})
+
+test('SSH dies synchronously from stage(ready) -> openSession rejects instead of returning a dead session', async () => {
+  const client = fakeClient(attachScript())
+  const { deps } = makeDeps(client, { verdicts: { tok: COOKIE } })
+  await assert.rejects(
+    openSession(ENTRY, { version: '0.3.0', deps, stage: value => { if (value === 'ready') client.emit('close') } }),
+    /SSH 连接已断开/,
+  )
+  assert.ok(client.ended >= 1)
+})
+
+test('close: a client.end that emits close synchronously is not re-entered; late onDead still fires', async () => {
+  const client = fakeClient(attachScript())
+  client.end = () => { client.ended++; client.emit('close') }
+  const { deps, state } = makeDeps(client, { verdicts: { tok: COOKIE } })
+  const session = await openSession(ENTRY, { version: '0.3.0', deps })
+  await session.close()
+  assert.equal(client.ended, 1, 'client.end ran exactly once')
+  assert.equal(state.gatewayClosed, 1)
+  let deadCalls = 0
+  session.onDead(() => { deadCalls++ })
+  assert.equal(deadCalls, 0, 'onDead must not call back synchronously')
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(deadCalls, 1)
+  await session.close()
+  assert.equal(client.ended, 1)
+})
+
+test('default token validation: a truncated body over the real tunnel still validates from headers', async () => {
+  const truncated = http.createServer((request, response) => {
+    response.writeHead(303, { 'set-cookie': ['dsh_auth=abc; Path=/'], 'content-length': '4096' })
+    response.write('partial', () => setTimeout(() => response.socket.destroy(), 10))
+  })
+  const target = await listen(truncated)
+  const client = fakeClient(attachScript(), { forwardOut: loopbackForwardOut(target) })
+  const { deps, state } = makeDeps(client, { verdicts: { tok: COOKIE } })
+  delete deps.httpRequest // exercise the real default transport through the tunnel
+  try {
+    const session = await openSession(ENTRY, { version: '0.3.0', deps })
+    await new Promise(resolve => setTimeout(resolve, 100)) // let the truncation land
+    assert.deepEqual(state.tokensReturned, ['tok'])
+    await session.close()
+  } finally {
+    truncated.close()
+    truncated.closeAllConnections()
+  }
 })
 
 test('spawn dies before serving -> ManualActionRequired with our-log tail, lock released, client ended', async () => {

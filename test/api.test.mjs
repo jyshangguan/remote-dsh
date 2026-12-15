@@ -287,8 +287,10 @@ test('POST /hosts: validation error -> 400, valid save -> 201 with merged hosts'
 })
 
 test('version gate: /test and /connect answer 409 on a mismatched host version', async () => {
-  const { app, state } = makeHarness({ version: '0.2.2-rc.2' })
-  const expected = '本插件首版仅支持 DSH 0.2.2-rc.3（当前 0.2.2-rc.2）'
+  const mismatched = '0.2.2-rc.4'
+  assert.notEqual(mismatched, SUPPORTED_DSH)
+  const { app, state } = makeHarness({ version: mismatched })
+  const expected = '本插件仅支持 DSH ' + SUPPORTED_DSH + '（当前 ' + mismatched + '）'
   const probe = await call(app, 'POST', API + '/test', { id: 'openssh:alpha' })
   assert.equal(probe.status, 409)
   assert.equal(probe.json.error, expected)

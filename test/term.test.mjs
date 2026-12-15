@@ -2,7 +2,8 @@
  * Unit tests for lib/term.js — terminal sessions over a fake ssh2 client.
  *
  * The fake client/shell mimic the pieces openTerminal uses: shell(opts, cb),
- * stream write/setWindow/end/pause/resume, 'data'/'exit'/'close' events and
+ * stream write/setWindow/end/pause/resume, 'data'/'exit'/'close'/'error'
+ * events, a `stderr` Readable (ssh2 sessions keep stderr off the channel) and
  * client 'close'/'error'. No ssh2 is loaded.
  */
 import test from 'node:test'
@@ -21,11 +22,13 @@ const waitFor = async (fn, label, timeoutMs = 3000) => {
   }
 }
 
-/** Fake ssh2 shell: a duplex with setWindow + exit/close events. */
+/** Fake ssh2 shell: a duplex with setWindow + exit/close/error events. */
 const makeShell = () => {
   const shell = new PassThrough()
   shell.windows = []
   shell.setWindow = (rows, cols, height, width) => { shell.windows.push([rows, cols, height, width]) }
+  // ssh2 puts a session's stderr on a separate Readable, never on the channel.
+  shell.stderr = new PassThrough()
   return shell
 }
 
@@ -162,6 +165,48 @@ test('client death finalizes the terminal with a null code', async () => {
   assert.deepEqual(exits[0], { code: null })
 })
 
+test('a shell channel error kills the terminal instead of crashing the process', async () => {
+  const { shell, client, terminalPromise } = makeHarness()
+  const terminal = await terminalPromise
+  const exits = []
+  terminal.onExit(info => exits.push(info))
+
+  // ssh2 surfaces a broken channel as an 'error' event on the channel stream.
+  // An EventEmitter 'error' with no listener is thrown by Node, which would
+  // take down the host process and every other panel — not just this terminal.
+  assert.doesNotThrow(() => shell.emit('error', Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })))
+  await waitFor(() => terminal.exited, 'terminal dead after channel error')
+
+  assert.deepEqual(exits, [{ code: null }])
+  assert.equal(client.ended, true, 'the SSH connection is closed with the terminal')
+
+  // The terminal is a dead no-op from here on, and a repeat error cannot throw.
+  const writes = []
+  shell.write = data => { writes.push(String(data)) }
+  terminal.write('after\n')
+  terminal.resize(100, 30)
+  assert.deepEqual(writes, [])
+  assert.equal(shell.windows.length, 0)
+  assert.doesNotThrow(() => shell.emit('error', new Error('second error')))
+  assert.equal(exits.length, 1, 'onExit fires once')
+})
+
+test('a shell stderr error is unhandled-free too, and stderr output routing is unchanged', async () => {
+  const { shell, client, terminalPromise } = makeHarness()
+  const terminal = await terminalPromise
+  const sent = []
+  terminal.attach({ sendBinary: buffer => sent.push(Buffer.from(buffer)), sendText: () => {} })
+  shell.write('out')
+  shell.stderr.write('err')
+  // stderr keeps its own routing: it is NOT mirrored into the terminal output.
+  assert.equal(terminal.replay().buffer.toString('utf8'), 'out')
+  assert.equal(sent.map(frame => frame.toString('utf8')).join(''), 'out')
+
+  assert.doesNotThrow(() => shell.stderr.emit('error', new Error('stderr stream broken')))
+  await waitFor(() => terminal.exited, 'terminal dead after stderr error')
+  assert.equal(client.ended, true)
+})
+
 test('onExit fires immediately for an already-dead terminal', async () => {
   const { shell, terminalPromise } = makeHarness()
   const terminal = await terminalPromise
@@ -206,4 +251,28 @@ test('connectClient failures propagate (the route answers ok:false)', async () =
     }),
     /SSH 认证失败/,
   )
+})
+
+test('a shell channel that fails to open ends the connection (startup cleanup)', async () => {
+  const shell = makeShell()
+  const client = makeClient(shell)
+  client.shell = (opts, callback) => {
+    callback(Object.assign(new Error('(SSH) Channel open failure: resource shortage'), { reason: 4 }))
+  }
+  await assert.rejects(
+    openTerminal({ alias: 'a' }, {}, { connectClient: async () => client }),
+    /Channel open failure/,
+  )
+  assert.equal(client.ended, true, 'a failed open leaves no live SSH connection behind')
+})
+
+test('a synchronous shell() throw also ends the connection', async () => {
+  const shell = makeShell()
+  const client = makeClient(shell)
+  client.shell = () => { throw new Error('Channel is not open') }
+  await assert.rejects(
+    openTerminal({ alias: 'a' }, {}, { connectClient: async () => client }),
+    /Channel is not open/,
+  )
+  assert.equal(client.ended, true, 'a thrown open leaves no live SSH connection behind')
 })

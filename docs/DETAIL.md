@@ -26,7 +26,7 @@
 
 ## 限制
 
-- 首版仅支持 DSH 0.2.2-rc.3（宿主侧版本门禁，不符返回 409）；远端仅限 Linux；仅直连 SSH，不支持 ProxyJump / ProxyCommand、SSH 证书、CA、KRL；Windows / macOS 远端未测试。
+- 本版本仅支持 DSH 0.2.2-rc.5（宿主侧版本门禁，不符返回 409）；远端仅限 Linux；仅直连 SSH，不支持 ProxyJump / ProxyCommand、SSH 证书、CA、KRL；Windows / macOS 远端未测试。
 - 真正断开后不自动重连：需手动重试（切换面板/主机不算断开，会话与画面保活）。多会话并发：连接新主机不断开已连接主机；对已连接主机重复点「进入/连接」直接接管现有会话。
 - 首次侧装需要远端已有满足 DSH engines 的 Node（默认 PATH 或 nvm/fnm/asdf/volta/n 等常见版本管理器中任一处即可，插件会自动查找，不代为安装）与 npm，可能耗时几分钟。
 - 不做配置同步；主机增删完全由 `~/.ssh/config` 管理（只读），面板内仅可隐藏/恢复显示。在线编辑写入上限 2 MB；暂不支持整目录传输。
@@ -46,13 +46,13 @@
 - **远端生命周期**：删除上游一切自动 kill/restart（旧进程自愈重启、无 token 重启取回）；无法安全接管时改为「需人工处理」卡片。唯一例外是用户主动点「重启」按钮：对端口上同 uid 的 dsh web 复核 /proc cmdline 后发 SIGTERM、等待退出、清理自己的陈锁再重新拉起（绝不 SIGKILL，超时未退出转人工处理）。
 - **安装隔离**：侧装到 `~/.local/share/dsh-remote-panel-openssh/runtime/<版本>/`，不覆盖 `~/.local/bin/dsh`（上游用 `npm i -g --prefix ~/.local`）。
 - **nodeBin + Node 自动发现**：可选远端 Node bin 目录（如 nvm）；留空时若默认 PATH 的 Node 缺失或过旧（nvm 只随交互式 shell 加载，非交互 SSH 看不到），会只读搜索 nvm/fnm/asdf/volta/n 与 ~/.local/bin，取满足要求的最高版本用于安装/启动，并写回该主机的 nodeBin 设置（下次直接使用、路径过期同样自愈）；仍不自动装 Node。
-- **rc.3 适配**：启动用 `--profile <p> --host … --port …`（去掉上游的 `web` 位置参数，rc.3 会拒绝）；进程检测同时匹配新旧两种形态。
-- **版本门禁**：宿主侧从 `profileContext.installAnchor` 解析版本并钉死 0.2.2-rc.3（上游允许浏览器传版本）。
+- **rc.3+ 适配**：启动用 `--profile <p> --host … --port …`（去掉上游的 `web` 位置参数，rc.3+ 会拒绝）；进程检测同时匹配新旧两种形态。
+- **版本门禁**：宿主侧从 `profileContext.installAnchor` 解析版本并钉死 0.2.2-rc.5（上游允许浏览器传版本）。
 - **token**：候选经真实 303+cookie 交换验证，不可读时人工处理而非重启。
 - **删除配置同步**：不再把本机插件/provider/API Key 同步到远端。
 - **主题**：面板改用 `--dsw-alias-*` token，深色主题可读（上游硬编码白底）。
 - **存储**：`remote-dsh-openssh.json` 仅存非敏感字段（上游存密码明文）。
 
-试点中另修复 6 个基线缺陷（webLog 空值、attach 误检 Node、重挂载 ssh2 加载、`command -v` 内建、rc.3 启动语法、深色主题），均含回归测试（当时全套 121 个测试，现为 200）。完整对照表见仓库 README「与上游原版的差异」。
+试点中另修复 6 个基线缺陷（webLog 空值、attach 误检 Node、重挂载 ssh2 加载、`command -v` 内建、rc.3 启动语法、深色主题），均含回归测试（当时全套 121 个测试，现为 200）。完整对照表见仓库 README「与上游原版的差异」。v0.2.5 适配 DSH 0.2.2-rc.5（远端 Node 门禁同步收紧到运行时自带的 `>=24.9` 要求）。
 
 来源：fork 自 1583477320/remote-dsh（基线 npm dsh-remote-panel-ssh@0.3.0），发布在 jyshangguan/remote-dsh，Apache-2.0。
