@@ -107,7 +107,7 @@ plugin's config. Hence the plugin owns the whole terminal path.
 
 **Transport.** `ctx.webServer.registerUpgrade({ path, handler(req, socket, head) })`
 (exact-path match; the handler owns the handshake — verified in dsh-host-webserver
-0.2.2-rc.5). The desktop shell's main window explicitly allows
+0.2.2-rc.5, still present in 0.3.0-rc.3). The desktop shell's main window explicitly allows
 `ws://127.0.0.1:<webServer.port>/*` WebSocket connections (Electron
 `onBeforeSendHeaders` rewrites `origin: dsh-app://app` to the host origin and
 attaches the auth cookie), so a WS from the panel page to our upgrade route works.
@@ -313,8 +313,9 @@ that the iframe container stays non-drag.
 - **Dev workflow:** `dsh plugin --profile desktop add link:$(pwd)`; after editing
   `lib/client.js` fully quit + reopen the app (HMR of a `link:` client bundle is not
   reliable). Host-half edits also need a restart.
-- Keep `dsh.engines.dsh` in sync with the supported DSH release; the host-side gate
-  (`SUPPORTED_DSH`) must match.
+- Keep the top-level `engines.dsh` range in sync with the supported DSH release —
+  the loader reads only the top-level field and never `dsh.engines.dsh`; the host-side
+  gate (`SUPPORTED_DSH`) must match.
 
 ## 7. Known limitations
 

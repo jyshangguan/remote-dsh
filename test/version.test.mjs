@@ -9,7 +9,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { resolveDshVersion, SUPPORTED_DSH } from '../lib/index.js'
+import semver from 'semver'
+import { resolveDshVersion, SUPPORTED_DSH, SUPPORTED_DSH_RANGE, isSupportedDshVersion } from '../lib/index.js'
 
 /** Build a fake CLI install tree: <root>/package.json (+ optional lib/bin.js). */
 function makeInstall(version, name = '@deepseek-ai/dsh') {
@@ -85,5 +86,22 @@ test('env DSH_INSTALL_DIR is honoured when ctx has no anchor', () => {
     if (saved === undefined) delete process.env.DSH_INSTALL_DIR
     else process.env.DSH_INSTALL_DIR = saved
     fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('compatibility contract: manifest engines.dsh, range and minimum agree', () => {
+  const manifest = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+  assert.equal(manifest.engines.dsh, SUPPORTED_DSH_RANGE)
+  assert.equal(SUPPORTED_DSH_RANGE, '^0.3.0-rc.4')
+  assert.equal(SUPPORTED_DSH, '0.3.0-rc.4')
+  assert.equal(semver.minVersion(SUPPORTED_DSH_RANGE).version, SUPPORTED_DSH)
+})
+
+test('compatibility contract: the shared range accepts 0.3.x and rejects adjacent lines', () => {
+  for (const version of ['0.3.0-rc.4', '0.3.0-rc.5', '0.3.0', '0.3.9']) {
+    assert.equal(isSupportedDshVersion(version), true, version)
+  }
+  for (const version of ['0.3.0-rc.3', '0.2.9', '0.4.0-rc.0', '0.4.0', 'unknown']) {
+    assert.equal(isSupportedDshVersion(version), false, version)
   }
 })

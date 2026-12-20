@@ -6,7 +6,7 @@
 
 - 主机列表直接来自 `~/.ssh/config`，复用 OpenSSH 公钥、ssh-agent 与 `known_hosts`；未知主机指纹一律拒绝（fail-closed），不存任何密码或凭据。
 - 「测试」只探测不改动：SSH 连通性、Node 版本、侧装运行时版本、远端 `dsh web` 状态，并给出结论——可直接接管 / 将侧装并启动 / 需人工处理。
-- 「连接」按阶段推进：SSH → 检查环境 → 侧装匹配版本运行时（如需）→ 启动 `dsh web` → 建立通道。健康的远端服务原样接管；否则侧装到远端 `~/.local/share/dsh-remote-panel-openssh/runtime/<版本>/`，不覆盖已有 `dsh` 命令；远端数据仍用服务器自己的 `~/.dsh` 与 profile。
+- 「连接」按阶段推进：SSH → 检查环境 → 需要时侧装与宿主完全同版本的运行时 → 启动 `dsh web` → 建立通道。健康的远端服务原样接管；否则侧装到远端 `~/.local/share/dsh-remote-panel-openssh/runtime/<版本>/`，不覆盖已有 `dsh` 命令；远端数据仍用服务器自己的 `~/.dsh` 与 profile。
 - 绝不静默 kill / restart 远端进程。无法安全接管时显示「需人工处理」卡片：原因、处理建议、涉及 PID，人工处理后点「重试」。
 - 远端 `dsh web` 只绑 127.0.0.1，经 SSH 隧道 + 本机网关访问；网关 401 时自动重读 token 自愈，不重启远端服务。日志权限 0600。
 - 会话内嵌支持重启（SIGTERM 远端 dsh web 后重新拉起，装插件后生效用）、放大（Esc 退出）、在新窗口打开、断开；双列 SFTP 文件传输（上传 / 下载 / 改名 / 删除 / 新建 / 文本编辑）。
@@ -26,7 +26,7 @@
 
 ## 限制
 
-- 本版本仅支持 DSH 0.2.2-rc.5（宿主侧版本门禁，不符返回 409）；远端仅限 Linux；仅直连 SSH，不支持 ProxyJump / ProxyCommand、SSH 证书、CA、KRL；Windows / macOS 远端未测试。
+- 本版本仅支持 DSH 0.3.x（自 0.3.0-rc.4 起，不含更早版本及 0.4.x；宿主侧版本门禁，不符返回 409）；需要侧装时仍安装与宿主完全同版本的运行时。远端仅限 Linux；仅直连 SSH，不支持 ProxyJump / ProxyCommand、SSH 证书、CA、KRL；Windows / macOS 远端未测试。
 - 真正断开后不自动重连：需手动重试（切换面板/主机不算断开，会话与画面保活）。多会话并发：连接新主机不断开已连接主机；对已连接主机重复点「进入/连接」直接接管现有会话。
 - 首次侧装需要远端已有满足 DSH engines 的 Node（默认 PATH 或 nvm/fnm/asdf/volta/n 等常见版本管理器中任一处即可，插件会自动查找，不代为安装）与 npm，可能耗时几分钟。
 - 不做配置同步；主机增删完全由 `~/.ssh/config` 管理（只读），面板内仅可隐藏/恢复显示。在线编辑写入上限 2 MB；暂不支持整目录传输。
@@ -47,12 +47,12 @@
 - **安装隔离**：侧装到 `~/.local/share/dsh-remote-panel-openssh/runtime/<版本>/`，不覆盖 `~/.local/bin/dsh`（上游用 `npm i -g --prefix ~/.local`）。
 - **nodeBin + Node 自动发现**：可选远端 Node bin 目录（如 nvm）；留空时若默认 PATH 的 Node 缺失或过旧（nvm 只随交互式 shell 加载，非交互 SSH 看不到），会只读搜索 nvm/fnm/asdf/volta/n 与 ~/.local/bin，取满足要求的最高版本用于安装/启动，并写回该主机的 nodeBin 设置（下次直接使用、路径过期同样自愈）；仍不自动装 Node。
 - **rc.3+ 适配**：启动用 `--profile <p> --host … --port …`（去掉上游的 `web` 位置参数，rc.3+ 会拒绝）；进程检测同时匹配新旧两种形态。
-- **版本门禁**：宿主侧从 `profileContext.installAnchor` 解析版本并钉死 0.2.2-rc.5（上游允许浏览器传版本）。
+- **版本门禁**：宿主侧从 `profileContext.installAnchor` 解析版本，仅接受 DSH 0.3.x（自 0.3.0-rc.4 起，不含更早版本及 0.4.x；上游允许浏览器传版本）。
 - **token**：候选经真实 303+cookie 交换验证，不可读时人工处理而非重启。
 - **删除配置同步**：不再把本机插件/provider/API Key 同步到远端。
 - **主题**：面板改用 `--dsw-alias-*` token，深色主题可读（上游硬编码白底）。
 - **存储**：`remote-dsh-openssh.json` 仅存非敏感字段（上游存密码明文）。
 
-试点中另修复 6 个基线缺陷（webLog 空值、attach 误检 Node、重挂载 ssh2 加载、`command -v` 内建、rc.3 启动语法、深色主题），均含回归测试（当时全套 121 个测试，现为 200）。完整对照表见仓库 README「与上游原版的差异」。v0.2.5 适配 DSH 0.2.2-rc.5（远端 Node 门禁同步收紧到运行时自带的 `>=24.9` 要求）。
+试点中另修复 6 个基线缺陷（webLog 空值、attach 误检 Node、重挂载 ssh2 加载、`command -v` 内建、rc.3 启动语法、深色主题），均含回归测试（当时全套 121 个测试，现为 225）。完整对照表见仓库 README「与上游原版的差异」。v0.2.5 适配 DSH 0.2.2-rc.5（远端 Node 门禁同步收紧到运行时自带的 `>=24.9` 要求）。v0.2.7 适配 DSH 0.3.0-rc.3（远端 Node 门禁同步收紧到运行时自带的 `^24.22.3 || >=26.13.1`；版本声明移至顶层 `engines.dsh`，加载器才会真正执行——原先的 `dsh.engines.dsh` 字段加载器不读取）。当前适配 DSH 0.3.x（自 0.3.0-rc.4 起，不含更早版本及 0.4.x）。
 
 来源：fork 自 1583477320/remote-dsh（基线 npm dsh-remote-panel-ssh@0.3.0），发布在 jyshangguan/remote-dsh，Apache-2.0。

@@ -103,7 +103,7 @@ function makeDeps(client, { verdicts = {}, defaultVerdict = REJECT } = {}) {
 }
 
 // Convenience reply builders (ordered most-specific first where it matters).
-const nodeReply = (v = 'v24.13.1') => [/^node -v/, { code: 0, stdout: v + '\n', stderr: '' }]
+const nodeReply = (v = 'v24.22.3') => [/^node -v/, { code: 0, stdout: v + '\n', stderr: '' }]
 const probeReply = code => [/^curl /, { code: 0, stdout: code, stderr: '' }]
 const pgrepReply = (stdout = '') => [/pgrep -f/, { code: 0, stdout, stderr: '' }]
 const portReply = (count = '0') => [/ss -ltn/, { code: 0, stdout: count + '\n', stderr: '' }]
@@ -465,9 +465,9 @@ test('nodeBin: install/spawn/version commands prepend the configured remote bin 
   let spawned = false
   let spawnedLogPath = ''
   let sideCalls = 0
-  const NODEBIN = '$HOME/.nvm/versions/node/v24.13.0/bin'
+  const NODEBIN = '$HOME/.nvm/versions/node/v24.22.3/bin'
   const client = fakeClient([
-    [/node -v/, { code: 0, stdout: 'v24.13.1\n', stderr: '' }],
+    [/node -v/, { code: 0, stdout: 'v24.22.3\n', stderr: '' }],
     [/^curl /, () => ({ code: 0, stdout: spawned ? '200' : '000', stderr: '' })],
     pgrepReply(),
     portReply('0'),
@@ -490,7 +490,7 @@ test('nodeBin: install/spawn/version commands prepend the configured remote bin 
     tailReply(),
   ])
   const { deps } = makeDeps(client, { verdicts: { nvtok: COOKIE } })
-  const entry = { ...ENTRY, nodeBin: '~/.nvm/versions/node/v24.13.0/bin' }
+  const entry = { ...ENTRY, nodeBin: '~/.nvm/versions/node/v24.22.3/bin' }
   const session = await openSession(entry, { version: '0.3.0', deps })
   const commands = client.commands
 
@@ -525,7 +525,7 @@ test('gatewayPortFor: stable in-range port per alias (the iframe origin must sur
 })
 
 test('openSession asks the gateway for the stable per-host port', async () => {
-  const flow = discoveryFlow({ paths: [], versions: {}, defaultNode: 'v24.13.1' })
+  const flow = discoveryFlow({ paths: [], versions: {}, defaultNode: 'v24.22.3' })
   const client = fakeClient(flow.script)
   const { deps, state } = makeDeps(client, { verdicts: { nvtok: COOKIE } })
   const session = await openSession(ENTRY, { version: '0.3.0', deps })
@@ -543,7 +543,7 @@ test('openSession asks the gateway for the stable per-host port', async () => {
  * `versions` map candidate node path -> `node -v` output, `prefixedNode` is
  * what PATH-prefixed probes report once a candidate is chosen.
  */
-function discoveryFlow({ defaultNode = 'v18.19.1', home = '/home/u', paths = [], versions = {}, prefixedNode = 'v24.22.2' } = {}) {
+function discoveryFlow({ defaultNode = 'v18.19.1', home = '/home/u', paths = [], versions = {}, prefixedNode = 'v24.22.3' } = {}) {
   const state = { spawned: false, spawnedLogPath: '', sideCalls: 0 }
   const script = [
     [/^node -v/, { code: 0, stdout: defaultNode === '' ? '' : defaultNode + '\n', stderr: '' }],
@@ -579,8 +579,8 @@ function discoveryFlow({ defaultNode = 'v18.19.1', home = '/home/u', paths = [],
 }
 
 test('node discovery: unsupported default node falls back to an nvm node end-to-end', async () => {
-  const NVM = '/home/u/.nvm/versions/node/v24.22.2/bin'
-  const flow = discoveryFlow({ paths: [NVM + '/node'], versions: { [NVM + '/node']: 'v24.22.2' } })
+  const NVM = '/home/u/.nvm/versions/node/v24.22.3/bin'
+  const flow = discoveryFlow({ paths: [NVM + '/node'], versions: { [NVM + '/node']: 'v24.22.3' } })
   const client = fakeClient(flow.script)
   const resolved = []
   const { deps } = makeDeps(client, { verdicts: { nvtok: COOKIE } })
@@ -600,7 +600,7 @@ test('node discovery: unsupported default node falls back to an nvm node end-to-
   assert.ok(commands.includes('"' + NVM + '/node" -v 2>/dev/null'), 'candidate probe missing')
 
   // The discovered bin dir is reported to the caller in ~/ form for the store.
-  assert.deepEqual(resolved, ['~/.nvm/versions/node/v24.22.2/bin'])
+  assert.deepEqual(resolved, ['~/.nvm/versions/node/v24.22.3/bin'])
 
   // Everything downstream carries the discovered PATH prefix.
   const npm = commands.find(c => /npm i --prefix/.test(c))
@@ -617,11 +617,12 @@ test('node discovery: probes newest-looking candidates first and picks the highe
   const V20 = '/home/u/.nvm/versions/node/v20.1.0/bin'
   const V22 = '/home/u/.nvm/versions/node/v22.19.0/bin'
   const V23 = '/home/u/.nvm/versions/node/v23.5.0/bin'
-  const V24 = '/home/u/.nvm/versions/node/v24.22.2/bin'
+  const V25 = '/home/u/.nvm/versions/node/v25.1.0/bin'
+  const V24 = '/home/u/.nvm/versions/node/v24.22.3/bin'
   const flow = discoveryFlow({
     // Glob order: oldest-looking first on purpose.
-    paths: [V20 + '/node', V22 + '/node', V23 + '/node', V24 + '/node'],
-    versions: { [V20 + '/node']: 'v20.1.0', [V22 + '/node']: 'v22.19.0', [V23 + '/node']: 'v23.5.0', [V24 + '/node']: 'v24.22.2' },
+    paths: [V20 + '/node', V22 + '/node', V23 + '/node', V25 + '/node', V24 + '/node'],
+    versions: { [V20 + '/node']: 'v20.1.0', [V22 + '/node']: 'v22.19.0', [V23 + '/node']: 'v23.5.0', [V25 + '/node']: 'v25.1.0', [V24 + '/node']: 'v24.22.3' },
   })
   const client = fakeClient(flow.script)
   const resolved = []
@@ -631,11 +632,11 @@ test('node discovery: probes newest-looking candidates first and picks the highe
     onNodeBinResolved: async dir => { resolved.push(dir) },
   })
   const commands = client.commands
-  // v23 is outside the supported range (>=24.9) and must never win,
-  // even though it sorts above v22 in the listing.
+  // v23 and v25 are outside the supported range (^24.22.3 || >=26.13.1) and
+  // must never win, even though they sort above v22 in the listing.
   const npm = commands.find(c => /npm i --prefix/.test(c))
   assert.ok(npm.startsWith('env PATH="' + V24 + ':$PATH"'), 'did not pick the highest supported: ' + npm)
-  assert.deepEqual(resolved, ['~/.nvm/versions/node/v24.22.2/bin'])
+  assert.deepEqual(resolved, ['~/.nvm/versions/node/v24.22.3/bin'])
   assertNoKill(commands)
   await session.close()
 })
@@ -674,30 +675,46 @@ test('node discovery: missing default node with empty managers -> missing-node e
   assertNoKill(client.commands)
 })
 
-test('node gate: v24.8 is rejected with the >=24.9 requirement, v24.9 (rc.5 runtime floor) passes', async () => {
-  // Reject: the default PATH node is 24.8.0 — inside the old ^22.19 || >=24
-  // gate but below the side-installed rc.5 runtime's engines floor. Discovery
-  // finds nothing usable, so the connect must fail closed before any install.
+test('node gate: v24.22.2 and v25 are rejected with the 24.22.3/26.13.1 floors, v24.22.3 passes', async () => {
+  // Reject: the default PATH node is 24.22.2 — one patch below the
+  // side-installed 0.3.0-rc.4 runtime's engines floor (^24.22.3 || >=26.13.1).
+  // Discovery finds nothing usable, so the connect must fail closed before any
+  // install.
   const rejectClient = fakeClient([
-    nodeReply('v24.8.0'),
+    nodeReply('v24.22.2'),
     [/-maxdepth/, { code: 0, stdout: '/home/u\n', stderr: '' }],
     probeReply('000'), pgrepReply(), portReply('0'),
   ])
   const { deps: rejectDeps } = makeDeps(rejectClient)
   await assert.rejects(openSession(ENTRY, { version: '0.3.0', deps: rejectDeps }), error => {
     assert.match(error.message, /版本不满足要求/)
-    assert.match(error.message, />=24\.9/)
+    assert.match(error.message, /24\.22\.3/)
     return true
   })
   assert.ok(!rejectClient.commands.some(c => /nohup|npm i/.test(c)), 'spawned or installed despite unsupported node')
   assertNoKill(rejectClient.commands)
 
-  // Pass: v24.9.0 is exactly the runtime's floor; install-and-start proceeds.
+  // Reject too: Node 25 is inside no accepted range (^24.22.3 stops below 25,
+  // and the 26 line starts at 26.13.1).
+  const v25Client = fakeClient([
+    nodeReply('v25.0.0'),
+    [/-maxdepth/, { code: 0, stdout: '/home/u\n', stderr: '' }],
+    probeReply('000'), pgrepReply(), portReply('0'),
+  ])
+  const { deps: v25Deps } = makeDeps(v25Client)
+  await assert.rejects(openSession(ENTRY, { version: '0.3.0', deps: v25Deps }), error => {
+    assert.match(error.message, /版本不满足要求/)
+    return true
+  })
+  assert.ok(!v25Client.commands.some(c => /nohup|npm i/.test(c)), 'spawned or installed despite Node 25')
+  assertNoKill(v25Client.commands)
+
+  // Pass: v24.22.3 is exactly the runtime's floor; install-and-start proceeds.
   let spawned = false
   let sideCalls = 0
   let spawnedLogPath = ''
   const passClient = fakeClient([
-    nodeReply('v24.9.0'),
+    nodeReply('v24.22.3'),
     [/^curl /, () => ({ code: 0, stdout: spawned ? '200' : '000', stderr: '' })],
     pgrepReply(),
     portReply('0'),
@@ -721,15 +738,15 @@ test('node gate: v24.8 is rejected with the >=24.9 requirement, v24.9 (rc.5 runt
   ])
   const { deps: passDeps, state } = makeDeps(passClient, { verdicts: { floortok: COOKIE } })
   const session = await openSession(ENTRY, { version: '0.3.0', deps: passDeps })
-  assert.ok(passClient.commands.some(c => /npm i --prefix/.test(c)), 'install not issued for v24.9.0')
-  assert.ok(state.gatewayOptions.length >= 1, 'no gateway created for v24.9.0')
+  assert.ok(passClient.commands.some(c => /npm i --prefix/.test(c)), 'install not issued for v24.22.3')
+  assert.ok(state.gatewayOptions.length >= 1, 'no gateway created for v24.22.3')
   assertNoKill(passClient.commands)
   await session.close()
 })
 
 test('node discovery: a failing onNodeBinResolved callback never breaks the connect', async () => {
-  const NVM = '/home/u/.nvm/versions/node/v24.22.2/bin'
-  const flow = discoveryFlow({ paths: [NVM + '/node'], versions: { [NVM + '/node']: 'v24.22.2' } })
+  const NVM = '/home/u/.nvm/versions/node/v24.22.3/bin'
+  const flow = discoveryFlow({ paths: [NVM + '/node'], versions: { [NVM + '/node']: 'v24.22.3' } })
   const client = fakeClient(flow.script)
   const { deps } = makeDeps(client, { verdicts: { nvtok: COOKIE } })
   const session = await openSession(ENTRY, {
@@ -742,18 +759,18 @@ test('node discovery: a failing onNodeBinResolved callback never breaks the conn
 })
 
 test('probeHost reports the node a connect would use (discovered when the default is old)', async () => {
-  const NVM = '/home/u/.nvm/versions/node/v24.22.2/bin'
+  const NVM = '/home/u/.nvm/versions/node/v24.22.3/bin'
   const client = fakeClient([
     [/^node -v/, { code: 0, stdout: 'v18.19.1\n', stderr: '' }],
     [/-maxdepth/, { code: 0, stdout: '/home/u\n' + NVM + '/node\n', stderr: '' }],
-    [/bin\/node" -v/, { code: 0, stdout: 'v24.22.2\n', stderr: '' }],
+    [/bin\/node" -v/, { code: 0, stdout: 'v24.22.3\n', stderr: '' }],
     sideReply('0.3.0'), probeReply('200'),
     pgrepReply(row(1234, 1700000000, LIVE_ARGS) + '\n'), portReply('1'),
     lsReply([OUR_LOG]), grepReply(path => path === OUR_LOG_PATH ? ['tok'] : []),
   ])
   const { deps } = makeDeps(client)
   const result = await probeHost(ENTRY, '0.3.0', deps)
-  assert.equal(result.node, 'v24.22.2')
+  assert.equal(result.node, 'v24.22.3')
   assert.equal(result.nodeSource, 'discovered')
   assert.equal(result.nodeBin, NVM)
   // The side-runtime version probe used the discovered PATH prefix.
@@ -1246,7 +1263,7 @@ test('probeHost is read-only and reports attach when alive with a token', async 
   const result = await probeHost(ENTRY, '0.3.0', deps)
   assert.equal(result.ok, true)
   assert.equal(typeof result.ms, 'number')
-  assert.equal(result.node, 'v24.13.1')
+  assert.equal(result.node, 'v24.22.3')
   assert.deepEqual(result.sideRuntime, { installed: true, version: '0.3.0' })
   assert.deepEqual(result.web, { alive: true, code: '200', pids: [1234] })
   assert.equal(result.profile, 'web')

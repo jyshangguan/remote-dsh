@@ -25,7 +25,7 @@
 | Node 选择 | 远端默认 PATH 的 node/npm | 默认 PATH 不满足时**自动搜索** nvm/fnm/asdf/volta/n 并记住（只找不装）；也可手动 **`nodeBin`** 前置；**不自动安装 Node** |
 | 启动语法 | `--profile <p> web --host …`（0.2.1 世代语法） | **rc.3+ 语法** `--profile <p> --host … --port … --no-open`（`web` 位置参数在 rc.3+ 会被拒绝） |
 | 进程检测 | pgrep 仅匹配 `web` 位置参数 | 同时匹配 rc.3+ 形态（`--host`/`--port` 跟随 `--profile`），同 profile 冲突保护与 PID 报告继续有效 |
-| 版本判定 | 浏览器可传版本，fallback `0.2.1-rc.3` | **宿主侧**从 `profileContext.installAnchor` 解析真实版本，钉死 `0.2.2-rc.5`，不符返回 409 |
+| 版本判定 | 浏览器可传版本，fallback `0.2.1-rc.3` | **宿主侧**从 `profileContext.installAnchor` 解析真实版本；仅接受 DSH 0.3.x（自 `0.3.0-rc.4` 起，不含更早版本及 0.4.x），不符返回 409 |
 | token 处理 | 无 token 时重启服务取回 | 候选 token 经**真实 303 + Set-Cookie 交换**验证；401 重读重试一次；不可读 → 人工处理，不重启 |
 | 配置同步 | 把本机插件 / provider / API Key 同步到远端 profile 与 `.env` | **删除**；远端复用服务器自己的 `~/.dsh`、profile、模型与插件 |
 | 主题 | 硬编码白底 + `inherit` 文字（深色主题下白底浅字不可读） | 全部改用 `--dsw-alias-*` 主题 token，深 / 浅色自适应 |
@@ -37,7 +37,7 @@
 
 ### 试点中修复的基线缺陷
 
-在 kiaa206 真机验收中发现并修复，**每项均含回归测试**（当时全套 121 个测试通过，现 200）：
+在 kiaa206 真机验收中发现并修复，**每项均含回归测试**（当时全套 121 个测试通过，现 225）：
 
 1. **webLog 空值被拒**：设置编辑器把空的「自动」输入框作为 `''` 发送，服务端契约要求 `null` → 客户端 trim 后送 `null`，服务端也防御性归一化。
 2. **attach 误检 Node**：接管已有实例时错误地检查远端默认 Node 版本（系统 node 过旧但运行中的 DSH 用 nvm）→ Node 检查移到 install-and-start 分支，attach 不再探测默认 node。
@@ -57,16 +57,16 @@ iframe 嵌入 + 本机网关（cookie 换取、HTTP / WebSocket 转发、Host/Or
 | 主机指纹 fail-closed | 复用 OpenSSH `known_hosts`；未知或变更的主机指纹一律拒绝连接，绝不自动接受 |
 | 不存任何凭据 | 不接受密码、不落盘私钥；认证完全复用你的公钥 / ssh-agent |
 | 不 kill / 不 restart | 任何情况下都不会结束或重启远端进程；端口被占、旧服务无法安全接管、token 不可读等情况一律进入「需人工处理」，给出原因、建议与涉及的 PID |
-| 侧装隔离 | 需要安装时，把匹配版本的 DSH 运行时侧装到远端 `~/.local/share/dsh-remote-panel-openssh/runtime/<版本>/`（`npm i --prefix`），不写 `~/.local/bin/dsh`、不碰全局 npm prefix，与远端已有 DSH 安装完全隔离；远端数据仍用服务器自己的 `~/.dsh` 与 profile |
+| 侧装隔离 | 需要安装时，把与宿主版本完全一致的 DSH 运行时侧装到远端 `~/.local/share/dsh-remote-panel-openssh/runtime/<版本>/`（`npm i --prefix`），不写 `~/.local/bin/dsh`、不碰全局 npm prefix，与远端已有 DSH 安装完全隔离；远端数据仍用服务器自己的 `~/.dsh` 与 profile |
 | 日志 0600 | 本插件启动的实例写入 `~/.local/share/dsh-remote-panel-openssh/logs/` 下全新的唯一日志文件（`umask 077`），绝不截断已有日志；已有实例的日志只读 |
 | 启动锁 | 启动前在远端 `~/.local/share/dsh-remote-panel-openssh/locks/` 原子 `mkdir` 加锁，防止并发拉起两个实例；锁不自动清除，残留时提示人工处理 |
 | 只走 loopback | 远端 `dsh web` 只绑 `127.0.0.1`；桌面经 SSH 隧道 + 本机网关访问，不暴露局域网，也不需要远端 helper |
 | token 自愈不重启 | 网关遇到 401 会重读远端 token 并重试；token 实在不可读时提示人工处理，而不是重启服务 |
-| 版本宿主侧钉死 | DSH 版本由宿主进程解析并与 `0.2.2-rc.5` 比对，浏览器传什么都不算数 |
+| 版本宿主侧门禁 | DSH 版本由宿主进程解析，仅接受 0.3.x（自 `0.3.0-rc.4` 起，不含更早版本及 0.4.x）；浏览器传什么都不算数 |
 
 ## 支持范围
 
-- **DSH 版本**：本版本仅支持 `0.2.2-rc.5`。版本不符时「测试 / 连接」直接返回 409 并说明当前版本。
+- **DSH 版本**：本版本仅支持 DSH 0.3.x（自 `0.3.0-rc.4` 起，不含更早版本及 0.4.x）。版本不符时「测试 / 连接」直接返回 409 并说明当前版本。兼容范围不是侧装版本范围：仅在需要安装时侧装，且运行时仍与宿主版本完全一致。
 - **远端系统**：Linux（其它系统未测试，Windows / macOS 远端不在支持范围内）。
 - **SSH 形态**：仅支持直连 SSH。**不支持** `ProxyJump` / `ProxyCommand`、SSH 证书、CA、KRL。
 - **认证**：公钥 / ssh-agent。带口令的私钥请先 `ssh-add`。
@@ -101,7 +101,7 @@ dsh plugin --profile desktop add link:$(pwd)
 4. 点 **测试** 看环境（只探测，不安装不启动）：
 
    ```
-   SSH 正常 · Node v24.22.2 · 侧装运行时 0.2.2-rc.5 · dsh web 运行中 · 可直接接管 · 128ms
+   SSH 正常 · Node v24.22.3 · 侧装运行时 0.3.0-rc.4 · dsh web 运行中 · 可直接接管 · 128ms
    ```
 
    动作含义：`可直接接管` / `将侧装并启动` / `需人工处理：<原因>`；
@@ -155,17 +155,17 @@ dsh plugin --profile desktop add link:$(pwd)
 | 需人工处理：端口被非 DSH 进程占用 | 按卡片给出的 PID 人工确认并处理该进程，再点重试 |
 | 需人工处理：已有 dsh web 无法安全接管 / token 不可读 | 人工检查远端服务与日志（卡片会给出建议），处理后重试；插件不会替你重启 |
 | 远端装了插件 / 改了配置要生效 | 面板里点 **重启**：远端 dsh web 会被 SIGTERM 后重新拉起（进行中的远端任务会被打断，有确认提示） |
-| 远端 Node 版本不满足要求 | 连接时会自动在 nvm/fnm/asdf/volta/n 中查找可用 Node 并记住；若仍报错，在主机「设置」的 `nodeBin` 手动填远端 Node bin 目录（如 `~/.nvm/versions/node/v24.22.2/bin`） |
-| 409「本插件仅支持 DSH 0.2.2-rc.5」 | 本机 DSH 版本不符；切换到受支持版本后再用 |
+| 远端 Node 版本不满足要求 | 连接时会自动在 nvm/fnm/asdf/volta/n 中查找可用 Node 并记住；若仍报错，在主机「设置」的 `nodeBin` 手动填远端 Node bin 目录（如 `~/.nvm/versions/node/v24.22.3/bin`） |
+| 409 DSH 版本不符 | 本机 DSH 须为 0.3.x，且自 0.3.0-rc.4 起（不含更早版本及 0.4.x）；切换到受支持版本后再用 |
 | 列表为空 | 在 `~/.ssh/config` 里配置 `Host` 条目后点「刷新」 |
 | 连接中断、页面卡住 | 点「重试」手动重连；反复出现时检查远端 `dsh web` 日志 |
 | 终端打不开 / 一闪就退 | 与「连接」同一套 SSH 前置条件：指纹未知先跑一次 `ssh <alias>`，带口令的钥匙先 `ssh-add`；终端退出码会显示在面板上 |
 
 ## English summary
 
-A security-focused fork of [1583477320/remote-dsh](https://github.com/1583477320/remote-dsh) (baseline: npm `dsh-remote-panel-ssh@0.3.0`, Apache-2.0). It embeds the **full remote DSH web GUI** in the Desktop app over a direct OpenSSH connection. Hosts come from `~/.ssh/config` and reuse your keys, ssh-agent and `known_hosts` — unknown host keys fail closed, and no passwords or credentials are ever stored. A healthy remote `dsh web` is attached as-is; otherwise a matching runtime is **side-installed** into an isolated directory. The plugin **never kills or restarts remote processes on its own**: unsafe takeovers surface a manual-action card with the reason, hint and PIDs, plus a retry button. The single deliberate exception is the user-pressed **重启** button: SIGTERM the port-matching, uid-scoped `dsh web` (PID re-verified just before the signal, never SIGKILL) and boot it again — for applying newly installed remote plugins without SSH-ing in. The gateway heals its own auth token on 401 without restarting anything; dropped sessions require a manual reconnect; and every host's gateway keeps a stable derived loopback port, so the embedded origin — and the remote web app's localStorage session selection — survives reconnects and restarts: relogging in reopens the previously used remote session instead of creating a new blank one. Scope: DSH `0.2.2-rc.5` only (host-side version gate), Linux remotes, direct SSH only — no ProxyJump/ProxyCommand, certificates, CA or KRL; Windows/macOS remotes are untested. Install from npm (`dsh plugin --profile desktop add dsh-remote-panel-openssh`, or Plugins → Add plugin → the npm name); for local development use `link:$(pwd)`. See `docs/DEVELOPMENT.md` for architecture and release notes. Configure `Host` entries in `~/.ssh/config`, run `ssh <alias>` once to accept the host key, then Test / Connect in the "远程 DSH" panel. Every server also has a **终端 (Terminal)** button that opens an interactive SSH terminal right inside the panel (vendored xterm.js over a plugin WebSocket; no remote-GUI boot, no external terminal app, dedicated SSH connection that survives panel switches and replays on return). Multiple servers stay connected concurrently, each with its own kept-alive embedded view; a top tab bar switches between them (one tab per connected server, no reload), and a "+" tab opens the server list to add another (connected hosts are marked and offer 进入/enter, never a repeat connection). The two-pane SFTP transfer view is kept from upstream. Switching to another panel keeps every remote session AND its exact embedded view alive (returning restores it without reconnecting; a full page refresh re-adopts the live sessions), and hosts can be hidden/restored in the panel without ever touching `~/.ssh/config` (connected hosts must be disconnected first). Published as the fork [jyshangguan/remote-dsh](https://github.com/jyshangguan/remote-dsh) (branch `openssh-safe-panel`).
+A security-focused fork of [1583477320/remote-dsh](https://github.com/1583477320/remote-dsh) (baseline: npm `dsh-remote-panel-ssh@0.3.0`, Apache-2.0). It embeds the **full remote DSH web GUI** in the Desktop app over a direct OpenSSH connection. Hosts come from `~/.ssh/config` and reuse your keys, ssh-agent and `known_hosts` — unknown host keys fail closed, and no passwords or credentials are ever stored. A healthy remote `dsh web` is attached as-is; otherwise the exact host-version runtime is **side-installed** into an isolated directory. The plugin **never kills or restarts remote processes on its own**: unsafe takeovers surface a manual-action card with the reason, hint and PIDs, plus a retry button. The single deliberate exception is the user-pressed **重启** button: SIGTERM the port-matching, uid-scoped `dsh web` (PID re-verified just before the signal, never SIGKILL) and boot it again — for applying newly installed remote plugins without SSH-ing in. The gateway heals its own auth token on 401 without restarting anything; dropped sessions require a manual reconnect; and every host's gateway keeps a stable derived loopback port, so the embedded origin — and the remote web app's localStorage session selection — survives reconnects and restarts: relogging in reopens the previously used remote session instead of creating a new blank one. Scope: DSH 0.3.x from `0.3.0-rc.4` (host-side version gate), excluding earlier versions and 0.4.x; Linux remotes, direct SSH only — no ProxyJump/ProxyCommand, certificates, CA or KRL; Windows/macOS remotes are untested. Install from npm (`dsh plugin --profile desktop add dsh-remote-panel-openssh`, or Plugins → Add plugin → the npm name); for local development use `link:$(pwd)`. See `docs/DEVELOPMENT.md` for architecture and release notes. Configure `Host` entries in `~/.ssh/config`, run `ssh <alias>` once to accept the host key, then Test / Connect in the "远程 DSH" panel. Every server also has a **终端 (Terminal)** button that opens an interactive SSH terminal right inside the panel (vendored xterm.js over a plugin WebSocket; no remote-GUI boot, no external terminal app, dedicated SSH connection that survives panel switches and replays on return). Multiple servers stay connected concurrently, each with its own kept-alive embedded view; a top tab bar switches between them (one tab per connected server, no reload), and a "+" tab opens the server list to add another (connected hosts are marked and offer 进入/enter, never a repeat connection). The two-pane SFTP transfer view is kept from upstream. Switching to another panel keeps every remote session AND its exact embedded view alive (returning restores it without reconnecting; a full page refresh re-adopts the live sessions), and hosts can be hidden/restored in the panel without ever touching `~/.ssh/config` (connected hosts must be disconnected first). Published as the fork [jyshangguan/remote-dsh](https://github.com/jyshangguan/remote-dsh) (branch `openssh-safe-panel`).
 
-**Versus upstream 0.3.0**, this fork additionally: resolves the effective SSH config via `ssh -G` and verifies host keys against `known_hosts` (fail-closed); adds an optional per-host `nodeBin`, plus auto-discovery of a usable Node in nvm/fnm/asdf/volta/n when the default PATH node is missing or too old (nvm only loads in interactive shells) — the find is used for the session and persisted to the host's settings, self-healing a stale path the same way — while never auto-installing Node; launches with rc.3+ syntax (`--profile <p> --host … --port …`, no `web` positional) and detects both process forms; resolves the DSH version host-side from `profileContext.installAnchor`; validates launch tokens with a real 303+cookie exchange; keeps a stable per-host gateway port so the embedded origin — and the remote web app's saved session selection — survives reconnects (relogin reopens the previous remote session); adds the user-pressed 重启 exception (SIGTERM the port-matching uid-scoped dsh web, never SIGKILL, then boot it again); styles the panel with `--dsw-alias-*` theme tokens (readable in dark theme); and removes config sync, password hosts, and every automatic kill/restart path. The full comparison table and the six bugs fixed during the real-server pilot (each with a regression test, 200 tests total now) are in the Chinese section 「与上游原版的差异」 above.
+**Versus upstream 0.3.0**, this fork additionally: resolves the effective SSH config via `ssh -G` and verifies host keys against `known_hosts` (fail-closed); adds an optional per-host `nodeBin`, plus auto-discovery of a usable Node in nvm/fnm/asdf/volta/n when the default PATH node is missing or too old (nvm only loads in interactive shells) — the find is used for the session and persisted to the host's settings, self-healing a stale path the same way — while never auto-installing Node; launches with rc.3+ syntax (`--profile <p> --host … --port …`, no `web` positional) and detects both process forms; resolves the DSH version host-side from `profileContext.installAnchor`; validates launch tokens with a real 303+cookie exchange; keeps a stable per-host gateway port so the embedded origin — and the remote web app's saved session selection — survives reconnects (relogin reopens the previous remote session); adds the user-pressed 重启 exception (SIGTERM the port-matching uid-scoped dsh web, never SIGKILL, then boot it again); styles the panel with `--dsw-alias-*` theme tokens (readable in dark theme); and removes config sync, password hosts, and every automatic kill/restart path. The full comparison table and the six bugs fixed during the real-server pilot (each with a regression test, 225 tests total now) are in the Chinese section 「与上游原版的差异」 above.
 
 ## 许可
 

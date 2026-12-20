@@ -8,7 +8,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
-import { createApp, SUPPORTED_DSH, name, inject } from '../lib/index.js'
+import { createApp, SUPPORTED_DSH, SUPPORTED_DSH_RANGE, name, inject } from '../lib/index.js'
 
 const API = '/api/remote-dsh-openssh'
 
@@ -286,19 +286,61 @@ test('POST /hosts: validation error -> 400, valid save -> 201 with merged hosts'
   await app.closeAll()
 })
 
-test('version gate: /test and /connect answer 409 on a mismatched host version', async () => {
-  const mismatched = '0.2.2-rc.4'
-  assert.notEqual(mismatched, SUPPORTED_DSH)
-  const { app, state } = makeHarness({ version: mismatched })
-  const expected = '本插件仅支持 DSH ' + SUPPORTED_DSH + '（当前 ' + mismatched + '）'
-  const probe = await call(app, 'POST', API + '/test', { id: 'openssh:alpha' })
-  assert.equal(probe.status, 409)
-  assert.equal(probe.json.error, expected)
-  const connect = await call(app, 'POST', API + '/connect', { id: 'openssh:alpha' })
-  assert.equal(connect.status, 409)
-  assert.equal(connect.json.error, expected)
-  assert.equal(state.probeCalls.length, 0)
-  assert.equal(state.openCalls.length, 0)
+test('version gate: /test and /connect accept minimum, later rc and stable 0.3.x host versions', async () => {
+  assert.equal(SUPPORTED_DSH, '0.3.0-rc.4')
+  const accepted = [SUPPORTED_DSH, '0.3.0-rc.5', '0.3.0-rc.9', '0.3.0', '0.3.4', '0.3.99']
+  for (const version of accepted) {
+    const { app, state } = makeHarness({ version })
+    const probe = await call(app, 'POST', API + '/test', { id: 'openssh:alpha' })
+    assert.equal(probe.status, 200, version)
+    assert.equal(probe.json.ok, true, version)
+    assert.equal(state.probeCalls.length, 1, version)
+    assert.equal(state.probeCalls[0].version, version)
+    const connect = await call(app, 'POST', API + '/connect', { id: 'openssh:alpha' })
+    assert.equal(connect.status, 202, version)
+    await waitStage(app, 'openssh:alpha', 'ready')
+    assert.equal(state.openCalls.length, 1, version)
+    assert.equal(state.openCalls[0].options.version, version)
+    await app.closeAll()
+  }
+})
+
+test('version gate: rejects rc.3, 0.2.x, 0.4.x (including prerelease), and unknown', async () => {
+  const rejected = [
+    '0.3.0-rc.3',
+    '0.2.0', '0.2.9', '0.2.2-rc.5',
+    '0.4.0-rc.0', '0.4.0-rc.1', '0.4.0', '0.4.1',
+    'unknown',
+  ]
+  for (const version of rejected) {
+    const { app, state } = makeHarness({ version })
+    const expected = '本插件仅支持 DSH ' + SUPPORTED_DSH_RANGE + '（当前 ' + version + '）'
+    const probe = await call(app, 'POST', API + '/test', { id: 'openssh:alpha' })
+    assert.equal(probe.status, 409, version)
+    assert.equal(probe.json.error, expected, version)
+    // A browser-supplied version cannot override the host-resolved version.
+    const connect = await call(app, 'POST', API + '/connect', { id: 'openssh:alpha', version: '0.3.0' })
+    assert.equal(connect.status, 409, version)
+    assert.equal(connect.json.error, expected, version)
+    const restart = await call(app, 'POST', API + '/restart', { id: 'openssh:alpha' })
+    assert.equal(restart.status, 409, version)
+    assert.equal(restart.json.error, expected, version)
+    assert.equal(state.probeCalls.length, 0, version)
+    assert.equal(state.openCalls.length, 0, version)
+    await app.closeAll()
+  }
+})
+
+test('version gate: forwards the exact host version and ignores a browser body version', async () => {
+  const version = '0.3.4'
+  const { app, state } = makeHarness({ version })
+  const probe = await call(app, 'POST', API + '/test', { id: 'openssh:alpha', version: '0.2.0' })
+  assert.equal(probe.status, 200)
+  assert.equal(state.probeCalls[0].version, version)
+  const connect = await call(app, 'POST', API + '/connect', { id: 'openssh:alpha', version: '0.2.0' })
+  assert.equal(connect.status, 202)
+  await waitStage(app, 'openssh:alpha', 'ready')
+  assert.equal(state.openCalls[0].options.version, version)
   await app.closeAll()
 })
 
